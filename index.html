@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audio to base64</title>
+<style>
+  :root {
+    --bg: #15121a; --panel: #201b27; --line: #3a3145; --text: #efe9f5;
+    --dim: #a197ad; --accent: #f29ac3; --accent-ink: #2a0f1d; --err: #ff8a8a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; justify-content: center; padding: 48px 16px;
+  }
+  main { width: 100%; max-width: 720px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--dim); margin: 0 0 28px; }
+  .row { display: flex; gap: 8px; }
+  input[type=url] {
+    flex: 1; min-width: 0; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit;
+  }
+  input[type=url]:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    padding: 12px 18px; border-radius: 10px; border: 0; font: inherit; font-weight: 600;
+    background: var(--accent); color: var(--accent-ink); cursor: pointer;
+  }
+  button:disabled { opacity: .55; cursor: progress; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
+  #status { min-height: 1.5em; margin: 14px 0; color: var(--dim); }
+  #status.err { color: var(--err); }
+  #out { display: none; }
+  #out.show { display: block; }
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .bar label { color: var(--dim); display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .bar .spacer { flex: 1; }
+  textarea {
+    width: 100%; height: 260px; resize: vertical; padding: 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all;
+  }
+  audio { width: 100%; margin-top: 12px; }
+  .meta { color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>audio to base64</h1>
+  <p class="sub">paste a direct link to any sound file (mp3, ogg, wav, flac, m4a...) and get the base64 back :3</p>
+
+  <form id="form" class="row">
+    <input id="url" type="url" required placeholder="https://example.com/sound.mp3" autocomplete="off">
+    <button id="go" type="submit">Convert</button>
+  </form>
+
+  <div id="status" role="status"></div>
+
+  <section id="out">
+    <div class="bar">
+      <label><input type="checkbox" id="datauri"> include data: prefix</label>
+      <span class="meta" id="meta"></span>
+      <span class="spacer"></span>
+      <button class="ghost" id="dl" type="button">Download .txt</button>
+      <button id="copy" type="button">Copy</button>
+    </div>
+    <textarea id="b64" readonly spellcheck="false"></textarea>
+    <audio id="player" controls></audio>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const EXT_MIME = {
+  mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav',
+  flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', weba: 'audio/webm', webm: 'audio/webm',
+  mid: 'audio/midi', midi: 'audio/midi', aif: 'audio/aiff', aiff: 'audio/aiff', wma: 'audio/x-ms-wma',
+};
+
+let raw = '', mime = '';
+
+function status(msg, isErr = false) {
+  $('status').textContent = msg;
+  $('status').className = isErr ? 'err' : '';
+}
+
+function guessMime(url, headerType) {
+  const t = (headerType || '').split(';')[0].trim().toLowerCase();
+  if (t.startsWith('audio/') || t.startsWith('video/')) return t;
+  const ext = new URL(url).pathname.split('.').pop().toLowerCase();
+  return EXT_MIME[ext] || t || 'application/octet-stream';
+}
+
+async function getBlob(url) {
+  // try straight from the browser first, then go thru our proxy if CORS says no
+  try {
+    const r = await fetch(url);
+    if (r.ok) return { blob: await r.blob(), type: r.headers.get('content-type') };
+  } catch (_) {}
+  const r = await fetch('/api/proxy?url=' + encodeURIComponent(url));
+  if (!r.ok) throw new Error(await r.text() || 'HTTP ' + r.status);
+  return { blob: await r.blob(), type: r.headers.get('content-type') };
+}
+
+function toBase64(blob) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result.slice(fr.result.indexOf(',') + 1));
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}
+
+function fmtSize(n) {
+  return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
+}
+
+function render() {
+  $('b64').value = $('datauri').checked ? `data:${mime};base64,${raw}` : raw;
+}
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = $('url').value.trim();
+  $('go').disabled = true;
+  $('out').classList.remove('show');
+  status('fetching...');
+  try {
+    const { blob, type } = await getBlob(url);
+    if (!blob.size) throw new Error('the file came back empty');
+    mime = guessMime(url, type);
+    status('converting...');
+    raw = await toBase64(blob);
+    render();
+    $('meta').textContent = `${mime} · ${fmtSize(blob.size)} file · ${fmtSize(raw.length)} base64`;
+    $('player').src = URL.createObjectURL(new Blob([blob], { type: mime }));
+    $('out').classList.add('show');
+    status('done! >w<');
+  } catch (err) {
+    status('could not convert that: ' + err.message, true);
+  } finally {
+    $('go').disabled = false;
+  }
+});
+
+$('datauri').addEventListener('change', render);
+
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('b64').value);
+  } catch (_) {
+    $('b64').select();
+    document.execCommand('copy');
+  }
+  $('copy').textContent = 'Copied!';
+  setTimeout(() => ($('copy').textContent = 'Copy'), 1500);
+});
+
+$('dl').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([$('b64').value], { type: 'text/plain' }));
+  a.download = 'audio-base64.txt';
+  a.click();
+});
+</script>
+</body>
+</html>

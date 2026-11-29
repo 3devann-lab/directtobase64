@@ -1,0 +1,7 @@
+{
+  "name": "directtobase64",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Paste a direct audio link, get base64 back"
+}
